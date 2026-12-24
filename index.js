@@ -247,9 +247,38 @@ app.get('/api/qr-image/:session', async (req, res) => {
     return res.status(200).send('<h3>Session is already CONNECTED!</h3>');
   }
   if (!s.qr) {
-    return res.status(404).send('<h3>QR not ready yet. Please refresh in 3 seconds...</h3>');
+    res.setHeader('Content-Type', 'text/html');
+    return res.status(200).send(`
+      <html><head><meta http-equiv="refresh" content="3"></head>
+      <body style="font-family:sans-serif;text-align:center;padding:40px">
+        <h3>QR ready ho raha hai (${s.status})... 3 sec mein auto-refresh hoga.</h3>
+        <p><a href="/api/reset/${s.name}">Agar QR nahi aa raha toh yahan click karke Reset karein</a></p>
+      </body></html>
+    `);
   }
   const png = await qrcode.toBuffer(s.qr, { width: 320, margin: 2 });
+  res.setHeader('Content-Type', 'image/png');
+  res.send(png);
+});
+
+// Reset corrupt/old session to force fresh QR
+app.get('/api/reset/:session', async (req, res) => {
+  const name = String(req.params.session || 'rp').replace(/[^a-zA-Z0-9_-]/g, '') || 'rp';
+  const s = getSessionObj(name);
+  try {
+    if (s.sock) s.sock.end();
+  } catch {}
+  s.sock = null;
+  s.qr = null;
+  s.starting = false;
+  s.status = 'DISCONNECTED';
+  const authPath = path.join(SESSIONS_DIR, name);
+  if (fs.existsSync(authPath)) {
+    fs.rmSync(authPath, { recursive: true, force: true });
+  }
+  startSession(name);
+  res.redirect(`/api/qr-image/${name}`);
+});
   res.setHeader('Content-Type', 'image/png');
   res.send(png);
 });
