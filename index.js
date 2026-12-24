@@ -12,7 +12,7 @@ const {
   default: makeWASocket,
   useMultiFileAuthState,
   DisconnectReason,
-  fetchLatestBaileysVersion,
+  Browsers,
 } = require('@whiskeysockets/baileys');
 
 const waStore = require('./wa-store');
@@ -70,21 +70,12 @@ async function getOrInitSession(rawName) {
   sessions.set(name, s);
 
   const { state, saveCreds } = await useMultiFileAuthState(sessionDir);
-  let version;
-  try {
-    const v = await fetchLatestBaileysVersion();
-    version = v.version;
-    addLog(name, `WA Web version: ${version.join('.')}`, 'info');
-  } catch (e) {
-    addLog(name, `Using default Baileys version: ${e.message}`, 'info');
-  }
 
   const sock = makeWASocket({
-    ...(version ? { version } : {}),
-    logger: pino({ level: 'error' }),
+    logger: pino({ level: 'silent' }),
     auth: state,
     printQRInTerminal: false,
-    browser: ['Ubuntu', 'Chrome', '20.0.04'],
+    browser: Browsers.ubuntu('Chrome'),
     syncFullHistory: false,
     markOnlineOnConnect: false,
     generateHighQualityLinkPreview: false,
