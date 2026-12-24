@@ -226,19 +226,40 @@ async function handleSend(req, res) {
     return res.status(400).json({ error: 'number and text are required' });
   }
   const number = rawNumber.length === 10 ? '91' + rawNumber : rawNumber;
-  const jid = number + '@s.whatsapp.net';
+  let jid = number + '@s.whatsapp.net';
 
   try {
     const s = await getOrInitSession(name);
-    if (s.status !== 'CONNECTED') {
-      return res.status(400).json({ error: 'Session is not connected. Scan QR first.' });
+    if (!s.sock || s.status !== 'CONNECTED') {
+      return res.status(400).json({
+        error: `Session "${name}" is not connected (status: ${s.status}). Scan QR first.`,
+      });
     }
+
+    // Verify exact WhatsApp JID before sending
+    try {
+      const [exists] = await s.sock.onWhatsApp(number);
+      if (exists && exists.exists && exists.jid) {
+        jid = exists.jid;
+      } else if (exists && !exists.exists) {
+        return res.status(400).json({ error: `Number ${number} is not on WhatsApp` });
+      }
+    } catch (chkErr) {
+      addLog(name, `onWhatsApp check skipped: ${chkErr.message}`, 'info');
+    }
+
     const sent = await s.sock.sendMessage(jid, { text });
     addLog(name, `API sent to +${number}`, 'success');
-    res.json({ success: true, id: sent?.key?.id || null, to: number });
+    res.json({ success: true, id: sent?.key?.id || null, to: jid });
   } catch (e) {
-    addLog(name, `API send error: ${e.message}`, 'error');
-    res.status(500).json({ error: e.message });
+    const statusCode = e?.output?.statusCode || '';
+    const detail = e?.output?.payload?.message || e.message || String(e);
+    addLog(name, `API send error (${statusCode}): ${detail}`, 'error');
+    res.status(500).json({
+      error: detail,
+      code: statusCode || undefined,
+      sessionStatus: sessions.get(name)?.status || 'UNKNOWN',
+    });
   }
 }
 
