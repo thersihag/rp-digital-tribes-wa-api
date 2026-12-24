@@ -74,14 +74,19 @@ async function getOrInitSession(rawName) {
   try {
     const v = await fetchLatestBaileysVersion();
     version = v.version;
-  } catch {}
+  } catch (e) {
+    addLog(name, `Using default Baileys version: ${e.message}`, 'info');
+  }
 
   const sock = makeWASocket({
-    version,
+    ...(version ? { version } : {}),
     logger: pino({ level: 'silent' }),
     auth: state,
     printQRInTerminal: false,
-    browser: ['RP Digital Trend', 'Chrome', '1.0.0'],
+    browser: ['Ubuntu', 'Chrome', '20.0.04'],
+    syncFullHistory: false,
+    markOnlineOnConnect: false,
+    defaultQueryTimeoutMs: 60000,
   });
   s.sock = sock;
 
@@ -254,7 +259,8 @@ async function handleSend(req, res) {
   } catch (e) {
     const statusCode = e?.output?.statusCode || '';
     const detail = e?.output?.payload?.message || e.message || String(e);
-    addLog(name, `API send error (${statusCode}): ${detail}`, 'error');
+    const extra = e?.data ? JSON.stringify(e.data) : '';
+    addLog(name, `API send error (${statusCode}): ${detail} ${extra}`, 'error');
     res.status(500).json({
       error: detail,
       code: statusCode || undefined,
@@ -331,7 +337,8 @@ async function handleCampaign(req, res) {
         await s.sock.sendMessage(jid, content);
         addLog(name, `[${i + 1}/${numbers.length}] Sent to +${num}`, 'success');
       } catch (err) {
-        addLog(name, `[${i + 1}/${numbers.length}] Failed +${num}: ${err.message}`, 'error');
+        const extra = err?.data ? JSON.stringify(err.data) : '';
+        addLog(name, `[${i + 1}/${numbers.length}] Failed +${num}: ${err.message} ${extra}`, 'error');
       }
       if (i < numbers.length - 1) {
         await new Promise((r) => setTimeout(r, 3000));
