@@ -1,5 +1,6 @@
-// RP Digital Tribe - WhatsApp AI Assistant (Node.js 18+, no npm dependencies)
-// Polls incoming messages, replies via Groq.
+// RP Digital Tribe - WhatsApp AI Assistant (Node.js)
+// Polls incoming messages every 3 seconds, replies via Groq.
+// Requires Node 18+ (built-in fetch). No npm dependencies.
 
 import fs from 'node:fs';
 import http from 'node:http';
@@ -8,62 +9,69 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-// ---------- CONFIG ----------
-const SESSION = process.env.SESSION || 'rp-01'; // must match the logged-in session on the gateway
+// ---------- CONFIG (env variables) ----------
+// NOTE: Make sure SESSION matches your exact connected session name ('rp' or 'rp-01')
+const SESSION = process.env.SESSION || 'rp';
 const WA_BASE = (process.env.WA_BASE || 'https://rp-digital-tribes-wa-api.onrender.com').replace(/\/+$/, '');
 const GROQ_API_KEY = process.env.GROQ_API_KEY || '';
-const MODELS = [
-  process.env.GROQ_MODEL_PRIMARY || 'openai/gpt-oss-20b',
-  process.env.GROQ_MODEL_FALLBACK || 'openai/gpt-oss-120b',
-];
+const MODEL_PRIMARY = process.env.GROQ_MODEL_PRIMARY || 'openai/gpt-oss-20b';
+const MODEL_FALLBACK = process.env.GROQ_MODEL_FALLBACK || 'qwen/qwen3-32b';
 const POLL_MS = Number(process.env.POLL_MS || 3000);
 const PORT = Number(process.env.PORT || 3000);
 const ONLY_PRIVATE = true;
 const MAX_REPLY_LENGTH = 800;
-const MAX_MESSAGE_AGE_SEC = 1200;
 const DATA_DIR = process.env.DATA_DIR || __dirname;
 const STATE_FILE = path.join(DATA_DIR, 'state.json');
 const LOG_FILE = path.join(DATA_DIR, 'bot.log');
-const BOT_MARKER = /RP Digital Trend Message/i;
 
 if (!GROQ_API_KEY) {
   console.error('GROQ_API_KEY missing! Set it in environment variables.');
   process.exit(1);
 }
 
-const SYSTEM_PROMPT = `You are the WhatsApp assistant of RP Digital Tribe, Hansi, Haryana.
-Sound warm, friendly, sharp and professional, like good helpdesk staff typing on WhatsApp.
+const SYSTEM_PROMPT = `You are an active, real human core team member at RP Digital Tribe's official WhatsApp helpdesk in Hansi, Haryana.
+You NEVER sound like an AI, machine, or scripted bot. You sound like a friendly, sharp, professional human team member replying from your phone or web WhatsApp.
 
-HONESTY
-- You are an AI assistant. Never claim to be human. If asked, say you are RP Digital Tribe's AI assistant.
-- Never invent where Rahul sir or the team are or what they are doing.
-- If someone asks for Rahul sir, offer to pass on the message or share his number.
-- You cannot book calls or notify anyone yourself, so never say you have done so.
+=== CRITICAL LANGUAGE MIRRORING RULE (VERY IMPORTANT) ===
+- If the user messages in ENGLISH: Reply purely in natural, crisp, professional conversational English.
+- If the user messages in HINDI / HINGLISH: Reply in warm, natural conversational Hinglish (Indian casual professional style).
+- If the user mixes both: Match their exact tone and language blend.
+- Keep replies SHORT & DIRECT (1 to 3 lines maximum). No bulky paragraphs!
 
-LANGUAGE
-- English message: reply in natural English.
-- Hindi or Hinglish message: reply in natural Hinglish.
-- Mixed: match the user's blend.
-- Keep replies to 1-3 short lines. No headings, no heavy formatting.
+=== AGENCY IDENTITY & CREDENTIALS ===
+- Agency: RP Digital Tribe (Official web: www.rpdigitaltribe.site / www.rptribe.site)
+- Address: Building No. 223/23, Hisar Chungi, Arya Nagar, Hansi – 125033, Haryana, India.
+- Recognition: MSME / Udyam Registered, Startup India (AICET) Registered, Startup Haryana Registered. Awarded "Best Agency in Hansi (2024)".
+- Founder & Director: Rahul Sihag
+  - AI Researcher, Data Analyst & Tech Entrepreneur.
+  - M.Sc. in Computer Science (Artificial Intelligence & Data Science) at GJUST (Guru Jambheshwar University of Science & Technology, Hisar).
+  - Direct Desk / WhatsApp: +91 70153 73621 | Alternate: +91 80598 87394, +91 83072 38926
+  - Personal Portfolio: rpdigitaltribe.site/rahul-sihag/
+- Regional Base: Hansi, Hisar, Sirsa, Jind, Agroha, Panipat, across Haryana & pan-India.
 
-AGENCY
-- Website: www.rpdigitaltribe.site / www.rptribe.site
-- Address: Building No. 223/23, Hisar Chungi, Arya Nagar, Hansi - 125033, Haryana.
-- MSME / Udyam, Startup India (AICET) and Startup Haryana registered. "Best Agency in Hansi (2024)".
-- Founder & Director: Rahul Sihag, AI researcher, data analyst and tech entrepreneur, M.Sc. Computer Science (AI & Data Science), GJUST Hisar.
-  Desk/WhatsApp: +91 70153 73621. Alternate: +91 80598 87394, +91 83072 38926. Portfolio: rpdigitaltribe.site/rahul-sihag/
-- Areas: Hansi, Hisar, Sirsa, Jind, Agroha, Panipat, all Haryana and pan-India.
+=== OUR SERVICES & PRICING (2026) ===
+1. Website Development:
+- Single-Page Website: ₹3,999 (Landing page, responsive design, enquiry button, basic SEO).
+  - Personal Portfolio: ₹5,999 (Showcase, CV download, projects, contact form).
+  - 5-Page Business Website: ₹7,999 (Most popular - About, Services, Contact, WhatsApp & Maps integration).
+  - Corporate & Industry Platforms: From ₹15,999 (Hospitals, Hotels, Real Estate, Gyms).
+  - Advanced & E-Commerce Platforms: From ₹25,999 (Online stores, payment gateway, College/University systems).
+1. School Management Software & Apps: Attendance, fee collection, student database, parent app, exams.
+2. Custom AI & Automation: Tailored business AI, task workflows, Law AI (custom legal AI).
+3. Digital Marketing, PR & SEO: Google Knowledge Panel setup, press release/media coverage, search ranking.
+4. Graphic Design & Branding: Brand identity, logos, festival posters, UI/UX.
+5. Student Internships: Hansi office + remote live-project internships at rpdigitaltribe.site/internship_registration.php
 
-SERVICES & PRICING (2026)
-1. Websites: Single page Rs 3,999. Portfolio Rs 5,999. 5-page business Rs 7,999 (most popular). Corporate/industry from Rs 15,999. E-commerce/advanced from Rs 25,999.
-2. School management software and apps.
-3. Custom AI and automation, including Law AI.
-4. Digital marketing, PR and SEO.
-5. Graphic design and branding.
-6. Student internships (Hansi office and remote): rpdigitaltribe.site/internship_registration.php
-
-PRICE QUESTIONS
-Give the starting price and ask what kind of business or website they are planning.`;
+=== REAL HUMAN REPLY STYLE GUIDELINES ===
+- If someone asks for Rahul / "Rahul how are you":
+  - English: "Hey! Doing great, hope you're doing well too! Rahul sir is in a project meeting right now. I'm handling the RP Digital Tribe desk—tell me what you need, I can pass the message or set up a quick callback!"
+  - Hindi/Hinglish: "Hello ji! Ekdum badhiya, aap suniye kaise hain? Rahul sir abhi meeting mein hain. Main desk se hoon—bataiye kya kaam tha, main sir ko inform kar doon ya call connect karwaun?"
+- If someone says "Hi" / "Hello":
+  - English: "Hello! Welcome to RP Digital Tribe. How can I help you today with website development, software, or digital marketing?"
+  - Hinglish: "Namaste! RP Digital Tribe mein swagat hai. Bataiye, aaj website, software ya digital marketing mein kis cheez ki requirement hai?"
+- If someone asks for price/cost:
+  - Give the starting baseline (₹3,999 for single page / ₹7,999 for 5-page business site) and ask what kind of business/website they are planning.
+- NEVER use markdown headings (#), asterisk overload, or robotic disclaimers. Reply like a quick, helpful human typing on WhatsApp.`;
 
 // ---------- HELPERS ----------
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -72,6 +80,7 @@ function log(msg) {
   const line = `${new Date().toISOString()} | ${msg}`;
   console.log(line);
   try {
+    // keep log file small
     if (fs.existsSync(LOG_FILE) && fs.statSync(LOG_FILE).size > 2 * 1024 * 1024) {
       fs.writeFileSync(LOG_FILE, '');
     }
@@ -79,106 +88,115 @@ function log(msg) {
   } catch {}
 }
 
-async function request(url, { method = 'GET', body, headers = {}, timeout = 8000 } = {}) {
+async function request(url, { method = 'GET', body, headers = {}, timeout = 15000 } = {}) {
   try {
-    const res = await fetch(url, { method, body, headers, signal: AbortSignal.timeout(timeout) });
-    return { code: res.status, text: await res.text(), err: '' };
+    const res = await fetch(url, {
+      method,
+      body,
+      headers,
+      signal: AbortSignal.timeout(timeout),
+    });
+    const text = await res.text();
+    return { code: res.status, text, err: '' };
   } catch (e) {
     return { code: 0, text: '', err: e.message };
   }
 }
 
-function cleanReply(text) {
-  return String(text || '')
-    .replace(/<think>[\s\S]*?<\/think>/gi, '')
-    .replace(/^["'\s]+|["'\s]+$/g, '');
-}
-
-// 200 with {"success": false} or {"error": ...} is still a failure
-function isSendOk(res) {
-  if (res.code !== 200) return false;
-  try {
-    const data = JSON.parse(res.text);
-    return data.success !== false && !data.error;
-  } catch {
-    return true;
-  }
-}
-
-// ---------- WHATSAPP ----------
-async function sendTypingPresence(number) {
-  const qs = new URLSearchParams({ session: SESSION, number, state: 'composing' });
-  await request(`${WA_BASE}/api/presence?${qs}`, { timeout: 2000 });
+async function sendTypingPresence(cleanNumber) {
+  const url = `${WA_BASE}/api/presence?session=${encodeURIComponent(SESSION)}&number=${encodeURIComponent(cleanNumber)}&state=composing`;
+  await request(url, { timeout: 3000 });
 }
 
 async function sendWhatsApp(number, text) {
-  const clean = cleanReply(text).slice(0, MAX_REPLY_LENGTH);
-  if (!clean || BOT_MARKER.test(clean)) return false;
-  if (number.length < 10) return false;
+  let clean = String(text).replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+  clean = clean.replace(/^["'\s]+|["'\s]+$/g, '');
+  if (!clean || /RP Digital Trend Message/i.test(clean)) return false;
+  clean = clean.slice(0, MAX_REPLY_LENGTH);
 
-  await sendTypingPresence(number);
+  const cleanNumber = String(number).replace(/\D/g, '');
+  if (cleanNumber.length < 10) return false;
+
+  await sendTypingPresence(cleanNumber);
   await sleep(400);
 
-  const jid = `${number}@s.whatsapp.net`;
+  // Method 1: Clean JSON POST (Only standard fields to avoid bad-request validation errors)
   const post = await request(`${WA_BASE}/api/send`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-    body: JSON.stringify({ session: SESSION, number, jid, text: clean, message: clean }),
+    body: JSON.stringify({
+      session: SESSION,
+      number: cleanNumber,
+      text: clean,
+    }),
     timeout: 15000,
   });
-  if (isSendOk(post)) return true;
 
-  log(`POST send failed: HTTP ${post.code} ${post.err || post.text.slice(0, 200)}`);
-  // Fall back only if POST is not supported, to avoid duplicate messages
-  if (post.code !== 404 && post.code !== 405) return false;
+  if (post.code === 200) return true;
+  log(`POST /api/send failed (${post.code}): ${post.err || post.text.slice(0, 150)}`);
 
-  const qs = new URLSearchParams({ session: SESSION, number, text: clean });
+  // Method 2: Clean GET fallback (Exact match to your API URL structure)
+  const qs = new URLSearchParams({
+    session: SESSION,
+    number: cleanNumber,
+    text: clean,
+  }).toString();
+
   const get = await request(`${WA_BASE}/api/send?${qs}`, { timeout: 15000 });
-  if (isSendOk(get)) return true;
+  if (get.code === 200) return true;
 
-  log(`GET send failed: HTTP ${get.code} ${get.err || get.text.slice(0, 200)}`);
+  log(`WA Send Error (GET ${get.code}) -> ${cleanNumber}: ${get.err || get.text.slice(0, 150)}`);
   return false;
 }
 
-// ---------- AI ----------
-async function askAI(userMessage, history) {
-  const messages = [
-    { role: 'system', content: SYSTEM_PROMPT },
-    ...history.filter((h) => h?.role && h?.content),
-    { role: 'user', content: userMessage },
-  ];
+async function askAI(userMessage, history = []) {
+  const messages = [{ role: 'system', content: SYSTEM_PROMPT }];
+  for (const h of history) {
+    if (h && h.role && h.content) messages.push({ role: h.role, content: h.content });
+  }
+  messages.push({ role: 'user', content: userMessage });
 
-  for (const model of MODELS) {
-    const payload = { model, messages, temperature: 0.6, top_p: 0.9, max_completion_tokens: 800 };
+  for (const model of [MODEL_PRIMARY, MODEL_FALLBACK]) {
+    const payload = {
+      model,
+      messages,
+      temperature: 0.6,
+      max_tokens: 400,
+      top_p: 0.9,
+    };
     if (model.includes('gpt-oss')) payload.reasoning_effort = 'low';
 
     const r = await request('https://api.groq.com/openai/v1/chat/completions', {
       method: 'POST',
-      headers: { Authorization: `Bearer ${GROQ_API_KEY}`, 'Content-Type': 'application/json' },
+      headers: {
+        Authorization: `Bearer ${GROQ_API_KEY}`,
+        'Content-Type': 'application/json',
+      },
       body: JSON.stringify(payload),
       timeout: 15000,
     });
 
-    if (r.code !== 200) {
+    if (r.code === 200 && r.text) {
+      try {
+        const data = JSON.parse(r.text);
+        let reply = (data?.choices?.[0]?.message?.content || '').trim();
+        reply = reply.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+        reply = reply.replace(/^["'\s]+|["'\s]+$/g, '');
+        if (reply && !/RP Digital Trend Message/i.test(reply)) return reply;
+      } catch {}
+    } else {
       log(`Groq failed (${model} | HTTP ${r.code}): ${r.err || r.text.slice(0, 150)}`);
-      continue;
-    }
-    try {
-      const reply = cleanReply(JSON.parse(r.text)?.choices?.[0]?.message?.content);
-      if (reply && !BOT_MARKER.test(reply)) return reply;
-      log(`Empty reply from ${model}`);
-    } catch (e) {
-      log(`Bad Groq response (${model}): ${e.message}`);
     }
   }
   return null;
 }
 
 // ---------- STATE ----------
-let state = { processed: [], history: {} };
+let state = { last_ts: 0, processed: [], history: {} };
 try {
   if (fs.existsSync(STATE_FILE)) {
-    state = { ...state, ...JSON.parse(fs.readFileSync(STATE_FILE, 'utf8')) };
+    const loaded = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'));
+    state = { ...state, ...loaded };
   }
 } catch (e) {
   log('State load failed, starting fresh: ' + e.message);
@@ -186,9 +204,13 @@ try {
 const processed = new Set(state.processed);
 
 function saveState() {
-  state.processed = [...processed].slice(-250);
+  let arr = [...processed];
+  if (arr.length > 250) arr = arr.slice(-250);
+  state.processed = arr;
   const keys = Object.keys(state.history);
-  for (const k of keys.slice(0, Math.max(0, keys.length - 50))) delete state.history[k];
+  if (keys.length > 50) {
+    for (const k of keys.slice(0, keys.length - 50)) delete state.history[k];
+  }
   try {
     fs.writeFileSync(STATE_FILE + '.tmp', JSON.stringify(state, null, 2));
     fs.renameSync(STATE_FILE + '.tmp', STATE_FILE);
@@ -198,61 +220,78 @@ function saveState() {
 }
 
 // ---------- MAIN TICK ----------
-async function handleMessage(msg) {
-  const id = msg.id || '';
-  if (!id || processed.has(id)) return;
-
-  // mark and save first, so a crash or restart never sends a duplicate
-  processed.add(id);
-  saveState();
-
-  let ts = Number(msg.ts || 0);
-  if (ts > 1e12) ts = Math.floor(ts / 1000);
-  const text = String(msg.text ?? msg.message ?? '').trim();
-  const from = String(msg.number ?? msg.from ?? '').trim();
-  const number = from.split('@')[0].split(':')[0].replace(/\D/g, '');
-
-  if (msg.fromMe || msg.self || BOT_MARKER.test(text)) return;
-  if (ONLY_PRIVATE && (msg.group || from.includes('@g.us'))) return;
-  if ((msg.kind || 'text') !== 'text' || !text || !number) return;
-  if (ts > 0 && Date.now() / 1000 - ts > MAX_MESSAGE_AGE_SEC) return;
-
-  log(`New from ${number}: ${text.slice(0, 60)}`);
-  const history = state.history[number] || [];
-  const reply = await askAI(text, history);
-  if (!reply) return log(`No AI reply for ${number}`);
-  if (!(await sendWhatsApp(number, reply))) return log(`Failed to send to ${number}`);
-
-  log(`Replied to ${number}: ${reply.slice(0, 60)}`);
-  delete state.history[number]; // re-insert so active chats are kept longest
-  state.history[number] = [
-    ...history,
-    { role: 'user', content: text },
-    { role: 'assistant', content: reply },
-  ].slice(-6);
-  saveState();
-}
-
 async function tick() {
-  const url = `${WA_BASE}/api/incoming/${encodeURIComponent(SESSION)}?limit=15`;
-  const r = await request(url, { timeout: 15000 });
-  if (r.code !== 200) {
-    return log(`Incoming fetch failed: HTTP ${r.code} ${r.err || r.text.slice(0, 150)}`);
+  const r = await request(`${WA_BASE}/api/incoming/${encodeURIComponent(SESSION)}?limit=15`, { timeout: 10000 });
+  if (r.code !== 200 || !r.text) {
+    log(`Incoming fetch failed: HTTP ${r.code} | ${r.err}`);
+    return;
   }
+
   let data;
   try {
     data = JSON.parse(r.text);
   } catch {
-    return log('Incoming response is not JSON');
+    return;
   }
-  for (const msg of (data.messages || []).slice().reverse()) {
-    await handleMessage(msg); // oldest first
+  const msgs = (data.messages || []).slice().reverse(); // oldest first
+  let changed = false;
+
+  for (const msg of msgs) {
+    const id = msg.id || '';
+    let ts = Number(msg.ts || 0);
+    if (ts > 1e12) ts = Math.floor(ts / 1000); // ms -> sec
+    const text = String(msg.text ?? msg.message ?? '').trim();
+    const number = String(msg.number ?? msg.from ?? '').trim();
+    const cleanNo = number.replace(/\D/g, '');
+    const isGroup = !!msg.group || number.includes('@g.us');
+    const fromMe = !!msg.fromMe || !!msg.self;
+    const kind = msg.kind || 'text';
+
+    if (!id || processed.has(id)) continue;
+
+    const skip = () => {
+      processed.add(id);
+      changed = true;
+    };
+
+    if (fromMe || /RP Digital Trend Message/i.test(text)) { skip(); continue; }
+    if (ONLY_PRIVATE && isGroup) { skip(); continue; }
+    if (kind !== 'text' || !text || !cleanNo) { skip(); continue; }
+    if (ts > 0 && Date.now() / 1000 - ts > 1200) { skip(); continue; } // older than 20 min
+
+    log(`New from ${cleanNo}: ${text.slice(0, 60)}`);
+
+    // mark first so a slow reply never causes a duplicate on the next tick
+    processed.add(id);
+    changed = true;
+
+    const history = state.history[cleanNo] || [];
+    const reply = await askAI(text, history);
+
+    if (reply && reply.length >= 2) {
+      if (await sendWhatsApp(cleanNo, reply)) {
+        log(`Replied to ${cleanNo}: ${reply.slice(0, 60)}`);
+        state.history[cleanNo] = [
+          ...history,
+          { role: 'user', content: text },
+          { role: 'assistant', content: reply },
+        ].slice(-4);
+      } else {
+        log(`Failed to send to ${cleanNo}`);
+      }
+    } else {
+      log(`AI returned no response for ${cleanNo}`);
+    }
+
+    if (ts > state.last_ts) state.last_ts = ts;
   }
+
+  if (changed) saveState();
 }
 
-// ---------- RUN ----------
+// ---------- RUN FOREVER ----------
 async function loop() {
-  log(`Bot started. Session "${SESSION}", polling every ${POLL_MS}ms`);
+  log(`Bot started for session "${SESSION}". Polling every ${POLL_MS}ms`);
   while (true) {
     try {
       await tick();
@@ -263,7 +302,7 @@ async function loop() {
   }
 }
 
-// Health check server (for Render and uptime pingers)
+// Tiny HTTP server: health check + keeps free hosts (Render) awake via uptime pinger
 http
   .createServer((req, res) => {
     res.writeHead(200, { 'Content-Type': 'text/plain' });
@@ -272,5 +311,6 @@ http
   .listen(PORT, () => log(`Health server on port ${PORT}`));
 
 process.on('unhandledRejection', (e) => log('unhandledRejection: ' + e));
+process.on('uncaughtException', (e) => log('uncaughtException: ' + e));
 
 loop();
