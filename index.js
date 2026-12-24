@@ -74,18 +74,20 @@ async function getOrInitSession(rawName) {
   try {
     const v = await fetchLatestBaileysVersion();
     version = v.version;
+    addLog(name, `WA Web version: ${version.join('.')}`, 'info');
   } catch (e) {
     addLog(name, `Using default Baileys version: ${e.message}`, 'info');
   }
 
   const sock = makeWASocket({
     ...(version ? { version } : {}),
-    logger: pino({ level: 'silent' }),
+    logger: pino({ level: 'error' }),
     auth: state,
     printQRInTerminal: false,
     browser: ['Ubuntu', 'Chrome', '20.0.04'],
     syncFullHistory: false,
     markOnlineOnConnect: false,
+    generateHighQualityLinkPreview: false,
     defaultQueryTimeoutMs: 60000,
   });
   s.sock = sock;
