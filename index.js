@@ -116,11 +116,26 @@ async function sendWhatsApp(number, text) {
 
   const cleanNumber = String(number).replace(/\D/g, '');
   if (cleanNumber.length < 10) return false;
+  const jid = `${cleanNumber}@s.whatsapp.net`;
 
   await sendTypingPresence(cleanNumber);
   await sleep(400);
 
-  // Method 1: Clean JSON POST (Only standard fields to avoid bad-request validation errors)
+  // Method 1: Exact dashboard endpoint using FormData (POST /api/wa/:session/send)
+  const fd = new FormData();
+  fd.append('jid', jid);
+  fd.append('text', clean);
+
+  const waPost = await request(`${WA_BASE}/api/wa/${encodeURIComponent(SESSION)}/send`, {
+    method: 'POST',
+    body: fd,
+    timeout: 15000,
+  });
+
+  if (waPost.code === 200) return true;
+  log(`POST /api/wa/${SESSION}/send failed (${waPost.code}): ${waPost.err || waPost.text.slice(0, 150)}`);
+
+  // Method 2: Fallback to /api/send JSON POST
   const post = await request(`${WA_BASE}/api/send`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
@@ -135,17 +150,6 @@ async function sendWhatsApp(number, text) {
   if (post.code === 200) return true;
   log(`POST /api/send failed (${post.code}): ${post.err || post.text.slice(0, 150)}`);
 
-  // Method 2: Clean GET fallback (Exact match to your API URL structure)
-  const qs = new URLSearchParams({
-    session: SESSION,
-    number: cleanNumber,
-    text: clean,
-  }).toString();
-
-  const get = await request(`${WA_BASE}/api/send?${qs}`, { timeout: 15000 });
-  if (get.code === 200) return true;
-
-  log(`WA Send Error (GET ${get.code}) -> ${cleanNumber}: ${get.err || get.text.slice(0, 150)}`);
   return false;
 }
 
