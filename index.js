@@ -26,125 +26,116 @@ if (!fs.existsSync(SESSIONS_DIR)) fs.mkdirSync(SESSIONS_DIR, { recursive: true }
 if (!fs.existsSync(UPLOADS_DIR)) fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 
 app.use(cors());
-app.use(express.json({ limit: '10mb' }));
-app.use(express.urlencoded({ extended: true }));
+app.use(express.json({ limit: '20mb' }));
+app.use(express.urlencoded({ extended: true, limit: '20mb' }));
 app.use(express.static(path.join(__dirname, 'public')));
-app.use(express.static(__dirname));
 
-// wa-store.js expects req.file.path, so use diskStorage
-const upload = multer({ dest: UPLOADS_DIR, limits: { fileSize: 15 * 1024 * 1024 } });
-
+const upload = multer({ dest: UPLOADS_DIR });
 const sessions = new Map();
-const logs = new Map();
 
 const cleanName = (n) =>
-  String(n || 'rp')
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9_-]/g, '') || 'rp';
+  String(n || 'default').trim().toLowerCase().replace(/[^a-z0-9_-]/g, '') || 'default';
 
-function addLog(name, message, type = 'info') {
-  const sName = cleanName(name);
-  if (!logs.has(sName)) logs.set(sName, []);
-  const arr = logs.get(sName);
-  arr.unshift({
-    ts: new Date().toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour12: true }),
+function addLog(sessionName, message, type = 'info') {
+  const s = sessions.get(sessionName);
+  const entry = {
+    time: new Date().toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour12: true }),
     message,
     type,
-  });
-  if (arr.length > 50) arr.pop();
-  console.log(`[${sName}] ${message}`);
-}
-
-function getSessionObj(name) {
-  const clean = cleanName(name);
-  if (!sessions.has(clean)) {
-    sessions.set(clean, {
-      name: clean,
-      sock: null,
-      status: 'DISCONNECTED',
-      qr: null,
-      phoneNumber: null,
-      starting: false,
-      wa: null,
-    });
+  };
+  console.log(`[${sessionName}] ${message}`);
+  if (s) {
+    s.logs.unshift(entry);
+    if (s.logs.length > 100) s.logs.pop();
   }
-  return sessions.get(clean);
 }
 
-async function getOrInitSession(name) {
-  const s = getSessionObj(name);
-  if (!s.sock && !s.starting && s.status !== 'CONNECTED') {
-    await startSession(s.name);
-  }
-  return s;
-}
+async function getOrInitSession(rawName) {
+  const name = cleanName(rawName);
+  if (sessions.has(name)) return sessions.get(name);
 
-async function startSession(name) {
-  const s = getSessionObj(name);
-  if (s.starting || s.status === 'CONNECTED') return s;
-  s.starting = true;
-  s.status = 'CONNECTING';
+  const sessionDir = path.join(SESSIONS_DIR, name);
+  if (!fs.existsSync(sessionDir)) fs.mkdirSync(sessionDir, { recursive: true });
 
+  const s = {
+    name,
+    status: 'INITIALIZING',
+    qr: null,        // raw QR string from Baileys
+    qrDataUrl: null, // base64 PNG data URL for frontend <img>
+    phoneNumber: null,
+    sock: null,
+    logs: [],
+    wa: null,
+  };
+  sessions.set(name, s);
+
+  const { state, saveCreds } = await useMultiFileAuthState(sessionDir);
+  let version;
   try {
-    const authPath = path.join(SESSIONS_DIR, s.name);
-    if (!fs.existsSync(authPath)) fs.mkdirSync(authPath, { recursive: true });
+    const v = await fetchLatestBaileysVersion();
+    version = v.version;
+  } catch {}
 
-    const { state, saveCreds } = await useMultiFileAuthState(authPath);
-    const { version } = await fetchLatestBaileysVersion();
+  const sock = makeWASocket({
+    version,
+    logger: pino({ level: 'silent' }),
+    auth: state,
+    printQRInTerminal: false,
+    browser: ['RP Digital Trend', 'Chrome', '1.0.0'],
+  });
+  s.sock = sock;
 
-    const sock = makeWASocket({
-      version,
-      auth: state,
-      logger: pino({ level: 'silent' }),
-      printQRInTerminal: false,
-      browser: ['RP Digital Trend', 'Chrome', '1.0.0'],
-    });
+  // Attach wa-store listeners
+  waStore.attach(name, sock, s);
 
-    s.sock = sock;
+  sock.ev.on('creds.update', saveCreds);
 
-    // Attach wa-store.js listeners (chats, messages, live SSE, etc.)
-    waStore.attach(s.name, sock, s);
+  sock.ev.on('connection.update', async (update) => {
+    const { connection, lastDisconnect, qr } = update;
 
-    sock.ev.on('creds.update', saveCreds);
-
-    sock.ev.on('connection.update', (update) => {
-      const { connection, lastDisconnect, qr } = update;
-      if (qr) {
-        s.qr = qr;
-        s.status = 'QR_READY';
-        addLog(s.name, 'QR Code generated! Scan to connect.', 'info');
+    if (qr) {
+      s.qr = qr;
+      s.status = 'QR_READY';
+      try {
+        s.qrDataUrl = await qrcode.toDataURL(qr, { width: 320, margin: 2 });
+      } catch (e) {
+        s.qrDataUrl = null;
       }
-      if (connection === 'open') {
-        s.status = 'CONNECTED';
-        s.qr = null;
-        s.starting = false;
-        s.phoneNumber = sock.user?.id?.split(':')[0] || null;
-        addLog(s.name, `WhatsApp Connected (${s.phoneNumber || 'online'})!`, 'success');
+      addLog(name, 'QR Code generated! Waiting for scan...', 'info');
+    }
+
+    if (connection === 'open') {
+      s.status = 'CONNECTED';
+      s.qr = null;
+      s.qrDataUrl = null;
+      s.phoneNumber = sock.user?.id ? sock.user.id.split(':')[0] : null;
+      addLog(name, `Connected as +${s.phoneNumber || 'unknown'}`, 'success');
+    }
+
+    if (connection === 'close') {
+      const code = lastDisconnect?.error?.output?.statusCode;
+      const shouldReconnect = code !== DisconnectReason.loggedOut;
+      s.status = 'DISCONNECTED';
+      s.qr = null;
+      s.qrDataUrl = null;
+      addLog(name, `Disconnected (code ${code || 'unknown'})`, 'error');
+
+      if (shouldReconnect) {
+        setTimeout(() => {
+          sessions.delete(name);
+          getOrInitSession(name).catch((e) => console.error(`[${name}] Reconnect error:`, e.message));
+        }, 3000);
+      } else {
+        fs.rmSync(sessionDir, { recursive: true, force: true });
+        sessions.delete(name);
       }
-      if (connection === 'close') {
-        s.starting = false;
-        const code = lastDisconnect?.error?.output?.statusCode;
-        const loggedOut = code === DisconnectReason.loggedOut;
-        s.status = loggedOut ? 'LOGGED_OUT' : 'DISCONNECTED';
-        s.qr = null;
-        s.sock = null;
-        addLog(s.name, `Connection closed (code: ${code}, loggedOut: ${loggedOut})`, 'error');
-        if (!loggedOut) {
-          setTimeout(() => startSession(s.name), 3000);
-        }
-      }
-    });
-  } catch (err) {
-    s.starting = false;
-    s.status = 'ERROR';
-    addLog(s.name, `Start error: ${err.message}`, 'error');
-  }
+    }
+  });
 
   return s;
 }
 
-// Mount all wa-store.js routes (/api/sessions, /api/wa/:s/*, /api/incoming/:s, /api/agent/:s/*)
+// Mount wa-store routes (/api/sessions, /api/wa/:s/*, /api/incoming/:s*, /api/agent/:s/*)
 waStore.routes(app, {
   sessions,
   getOrInitSession,
@@ -153,112 +144,114 @@ waStore.routes(app, {
   addLog,
 });
 
-// Session status
+// ---------- STATUS & QR ROUTES ----------
 app.get('/api/status/:session', async (req, res) => {
-  const s = getSessionObj(req.params.session);
-  if (!s.sock && !s.starting && s.status === 'DISCONNECTED') {
-    startSession(s.name);
-  }
-  res.json({
-    session: s.name,
-    status: s.status,
-    hasQR: !!s.qr,
-    number: s.phoneNumber,
-    logs: logs.get(s.name) || [],
-  });
-});
-
-// QR Image endpoint
-app.get('/api/qr-image/:session', async (req, res) => {
-  const s = getSessionObj(req.params.session);
-  if (!s.sock && !s.starting && s.status !== 'CONNECTED') {
-    await startSession(s.name);
-  }
-  if (s.status === 'CONNECTED') {
-    return res.status(200).send('<h3>Session is already CONNECTED!</h3>');
-  }
-  if (!s.qr) {
-    res.setHeader('Content-Type', 'text/html');
-    return res.status(200).send(`
-      <html><head><meta http-equiv="refresh" content="3"></head>
-      <body style="font-family:sans-serif;text-align:center;padding:40px">
-        <h3>QR ready ho raha hai (${s.status})... 3 sec mein auto-refresh hoga.</h3>
-        <p><a href="/api/reset/${s.name}">Agar QR nahi aa raha toh yahan click karke Reset karein</a></p>
-      </body></html>
-    `);
-  }
   try {
-    const png = await qrcode.toBuffer(s.qr, { width: 320, margin: 2 });
-    res.setHeader('Content-Type', 'image/png');
-    return res.send(png);
-  } catch (err) {
-    return res.status(500).send('QR error: ' + err.message);
-  }
-});
-
-// Reset corrupt/old session to force fresh QR
-app.get('/api/reset/:session', async (req, res) => {
-  const name = cleanName(req.params.session);
-  const s = getSessionObj(name);
-  try {
-    if (s.sock) s.sock.end();
-  } catch {}
-  s.sock = null;
-  s.qr = null;
-  s.starting = false;
-  s.status = 'DISCONNECTED';
-  const authPath = path.join(SESSIONS_DIR, name);
-  if (fs.existsSync(authPath)) {
-    fs.rmSync(authPath, { recursive: true, force: true });
-  }
-  startSession(name);
-  res.redirect(`/api/qr-image/${name}`);
-});
-
-// Simple GET/POST /api/send (for OTP, PHP scripts, Bulk sender, browser test)
-app.all('/api/send', async (req, res) => {
-  const sessionName = req.body?.session || req.query?.session || 'rp';
-  const number = req.body?.number || req.body?.to || req.query?.number || req.query?.to || '';
-  const text = req.body?.text || req.body?.message || req.query?.text || req.query?.message || '';
-
-  const s = getSessionObj(sessionName);
-  if (s.status !== 'CONNECTED' || !s.sock) {
-    return res.status(400).json({
-      error: `Session "${s.name}" is ${s.status}. Scan QR at /api/qr-image/${s.name}`,
+    const s = await getOrInitSession(req.params.session);
+    res.json({
+      success: true,
+      session: s.name,
+      status: s.status,
+      connected: s.status === 'CONNECTED',
+      number: s.phoneNumber,
+      qr: s.qrDataUrl,
+      qrImage: s.qrDataUrl,
+      qrCode: s.qrDataUrl,
+      rawQr: s.qr,
+      logs: s.logs,
     });
-  }
-
-  let digits = String(number).replace(/\D/g, '');
-  if (digits.length === 10) digits = '91' + digits;
-  const jid = String(number).includes('@') ? String(number).trim() : `${digits}@s.whatsapp.net`;
-
-  if (!digits || !text) {
-    return res.status(400).json({ error: 'bad-request', details: 'number and text are required' });
-  }
-
-  try {
-    const sent = await s.sock.sendMessage(jid, { text: String(text) });
-    addLog(s.name, `API sent to +${digits}`, 'success');
-    res.json({ ok: true, id: sent?.key?.id, to: jid });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
   }
 });
 
-// Health check
-app.get('/health', (req, res) => res.json({ ok: true, sessions: sessions.size }));
+app.get('/api/qr/:session', async (req, res) => {
+  try {
+    const s = await getOrInitSession(req.params.session);
+    res.json({
+      success: !!s.qrDataUrl,
+      session: s.name,
+      status: s.status,
+      qr: s.qrDataUrl,
+      qrImage: s.qrDataUrl,
+      rawQr: s.qr,
+    });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
 
-// Serve index.html on root
+app.get('/api/qr-image/:session', async (req, res) => {
+  try {
+    const s = await getOrInitSession(req.params.session);
+    if (s.status === 'CONNECTED') {
+      return res.status(200).send('Session already CONNECTED');
+    }
+    if (!s.qr) {
+      return res.status(404).send('QR not ready yet. Refresh in 2 seconds.');
+    }
+    const png = await qrcode.toBuffer(s.qr, { type: 'png', width: 320, margin: 2 });
+    res.setHeader('Content-Type', 'image/png');
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(png);
+  } catch (e) {
+    res.status(500).send(e.message);
+  }
+});
+
+app.get('/api/logs/:session', async (req, res) => {
+  const s = await getOrInitSession(req.params.session);
+  res.json({ success: true, logs: s.logs });
+});
+
+app.post('/api/reset/:session', async (req, res) => {
+  const name = cleanName(req.params.session);
+  const s = sessions.get(name);
+  if (s?.sock) {
+    try { await s.sock.logout(); } catch {}
+  }
+  sessions.delete(name);
+  fs.rmSync(path.join(SESSIONS_DIR, name), { recursive: true, force: true });
+  res.json({ success: true, message: `Session ${name} reset` });
+});
+
+// ---------- SIMPLE SEND API (GET & POST) ----------
+async function handleSend(req, res) {
+  const data = req.method === 'GET' ? req.query : (req.body || {});
+  const name = cleanName(data.session || 'rp');
+  const rawNumber = String(data.number || data.to || data.jid || '').replace(/\D/g, '');
+  const text = String(data.text || data.message || data.body || '').trim();
+
+  if (!rawNumber || !text) {
+    return res.status(400).json({ error: 'number and text are required' });
+  }
+  const number = rawNumber.length === 10 ? '91' + rawNumber : rawNumber;
+  const jid = number + '@s.whatsapp.net';
+
+  try {
+    const s = await getOrInitSession(name);
+    if (s.status !== 'CONNECTED') {
+      return res.status(400).json({ error: 'Session is not connected. Scan QR first.' });
+    }
+    const sent = await s.sock.sendMessage(jid, { text });
+    addLog(name, `API sent to +${number}`, 'success');
+    res.json({ success: true, id: sent?.key?.id || null, to: number });
+  } catch (e) {
+    addLog(name, `API send error: ${e.message}`, 'error');
+    res.status(500).json({ error: e.message });
+  }
+}
+
+app.get('/api/send', handleSend);
+app.post('/api/send', handleSend);
+app.get('/send', handleSend);
+app.post('/send', handleSend);
+
+// Default root -> public/index.html
 app.get('/', (req, res) => {
-  const pubIndex = path.join(__dirname, 'public', 'index.html');
-  if (fs.existsSync(pubIndex)) return res.sendFile(pubIndex);
-  res.send('RP Digital Trend WA Gateway is running');
+  res.sendFile(path.join(__dirname, 'public', 'index.html'));
 });
 
 app.listen(PORT, () => {
-  console.log(`RP Digital Trend WA Gateway running on port ${PORT}`);
-  startSession('rp');
+  console.log(`RP Digital Trend Gateway running on port ${PORT}`);
 });
-
-process.on('unhandledRejection', (e) => console.error('unhandledRejection:', e));
-process.on('uncaughtException', (e) => console.error('uncaughtException:', e));
