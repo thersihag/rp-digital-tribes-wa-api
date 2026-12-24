@@ -247,6 +247,86 @@ app.post('/api/send', handleSend);
 app.get('/send', handleSend);
 app.post('/send', handleSend);
 
+// ---------- BULK CAMPAIGN API ----------
+async function handleCampaign(req, res) {
+  const b = req.body || {};
+  const name = cleanName(req.params.session || b.session || req.query.session || 'rp');
+  const rawNumbers = String(b.numbers || b.phones || b.to || '').trim();
+  const text = String(b.text || b.message || b.caption || '').trim();
+
+  const numbers = rawNumbers
+    .split(/[\n,;]+/)
+    .map((n) => n.replace(/\D/g, ''))
+    .filter((n) => n.length >= 10)
+    .map((n) => (n.length === 10 ? '91' + n : n));
+
+  if (!numbers.length) {
+    return res.status(400).json({ error: 'No valid phone numbers provided' });
+  }
+  if (!text && !req.file) {
+    return res.status(400).json({ error: 'Campaign text or image is required' });
+  }
+
+  let s;
+  try {
+    s = await getOrInitSession(name);
+    if (s.status !== 'CONNECTED') {
+      return res.status(400).json({ error: 'Session is not connected. Scan QR first.' });
+    }
+  } catch (e) {
+    return res.status(500).json({ error: e.message });
+  }
+
+  // Read uploaded image once (if any) before responding
+  let mediaBuffer = null;
+  let mediaMime = '';
+  let mediaName = '';
+  if (req.file) {
+    try {
+      mediaBuffer = fs.readFileSync(req.file.path);
+      mediaMime = req.file.mimetype || '';
+      mediaName = req.file.originalname || 'file';
+      fs.unlink(req.file.path, () => {});
+    } catch {}
+  }
+
+  addLog(name, `Campaign started for ${numbers.length} number(s)`, 'info');
+  res.json({ success: true, total: numbers.length, message: 'Campaign started!' });
+
+  // Send in background with safe delay
+  (async () => {
+    for (let i = 0; i < numbers.length; i++) {
+      const num = numbers[i];
+      const jid = num + '@s.whatsapp.net';
+      try {
+        let content;
+        if (mediaBuffer) {
+          if (mediaMime.startsWith('image/')) content = { image: mediaBuffer, caption: text };
+          else if (mediaMime.startsWith('video/')) content = { video: mediaBuffer, caption: text };
+          else content = { document: mediaBuffer, fileName: mediaName, mimetype: mediaMime, caption: text };
+        } else {
+          content = { text };
+        }
+        await s.sock.sendMessage(jid, content);
+        addLog(name, `[${i + 1}/${numbers.length}] Sent to +${num}`, 'success');
+      } catch (err) {
+        addLog(name, `[${i + 1}/${numbers.length}] Failed +${num}: ${err.message}`, 'error');
+      }
+      if (i < numbers.length - 1) {
+        await new Promise((r) => setTimeout(r, 3000));
+      }
+    }
+    addLog(name, `Campaign completed (${numbers.length} numbers)`, 'success');
+  })();
+}
+
+app.post('/api/campaign', upload.single('image'), handleCampaign);
+app.post('/api/campaign/:session', upload.single('image'), handleCampaign);
+app.post('/api/bulk', upload.single('image'), handleCampaign);
+app.post('/api/bulk/:session', upload.single('image'), handleCampaign);
+app.post('/api/send-bulk', upload.single('image'), handleCampaign);
+app.post('/api/send-bulk/:session', upload.single('image'), handleCampaign);
+
 // Default root -> public/index.html
 app.get('/', (req, res) => {
   res.sendFile(path.join(__dirname, 'public', 'index.html'));
