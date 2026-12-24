@@ -28,6 +28,7 @@ if (!fs.existsSync(SESSIONS_DIR)) {
 app.use(cors());
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true }));
+app.use(express.static(path.join(__dirname, 'public')));
 app.use(express.static(__dirname));
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 15 * 1024 * 1024 } });
@@ -381,6 +382,13 @@ app.post('/api/agent/:session/suggest', (req, res) => res.json({ text: '' }));
 
 // Health check
 app.get('/health', (req, res) => res.json({ ok: true, sessions: sessions.size }));
+
+// Serve index.html on root
+app.get('/', (req, res) => {
+  const pubIndex = path.join(__dirname, 'public', 'index.html');
+  if (fs.existsSync(pubIndex)) return res.sendFile(pubIndex);
+  res.send('RP Digital Trend WA Gateway is running');
+});
 
 app.listen(PORT, () => {
   console.log(`RP Digital Trend WA Gateway running on port ${PORT}`);
