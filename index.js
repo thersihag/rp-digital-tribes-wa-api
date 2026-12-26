@@ -1,5 +1,5 @@
 // RP Digital Trend - Permanent Cloud WhatsApp Gateway (index.js)
-// CommonJS version - Directly connected with wa-store.js (No GROQ_API_KEY needed)
+// CommonJS version - Directly connected with wa-store.js
 
 const express = require('express');
 const cors = require('cors');
@@ -9,10 +9,11 @@ const pino = require('pino');
 const fs = require('fs');
 const path = require('path');
 const {
-  default: makeWASocket,
-  useMultiFileAuthState,
-  DisconnectReason,
-  Browsers,
+default: makeWASocket,
+useMultiFileAuthState,
+DisconnectReason,
+Browsers,
+fetchLatestBaileysVersion,
 } = require('@whiskeysockets/baileys');
 
 const waStore = require('./wa-store');
@@ -34,232 +35,258 @@ const upload = multer({ dest: UPLOADS_DIR });
 const sessions = new Map();
 
 const cleanName = (n) =>
-  String(n || 'default').trim().toLowerCase().replace(/[^a-z0-9_-]/g, '') || 'default';
+String(n || 'default').trim().toLowerCase().replace(/[^a-z0-9_-]/g, '') || 'default';
 
 function addLog(sessionName, message, type = 'info') {
-  const s = sessions.get(sessionName);
-  const entry = {
-    time: new Date().toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour12: true }),
-    message,
-    type,
-  };
-  console.log(`[${sessionName}] ${message}`);
-  if (s) {
-    s.logs.unshift(entry);
-    if (s.logs.length > 100) s.logs.pop();
-  }
+const s = sessions.get(sessionName);
+const entry = {
+time: new Date().toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour12: true }),
+message,
+type,
+};
+console.log([${sessionName}] ${message});
+if (s) {
+s.logs.unshift(entry);
+if (s.logs.length > 100) s.logs.pop();
+}
 }
 
 async function getOrInitSession(rawName) {
-  const name = cleanName(rawName);
-  if (sessions.has(name)) return sessions.get(name);
+const name = cleanName(rawName);
+if (sessions.has(name)) return sessions.get(name);
 
-  const sessionDir = path.join(SESSIONS_DIR, name);
-  if (!fs.existsSync(sessionDir)) fs.mkdirSync(sessionDir, { recursive: true });
+const sessionDir = path.join(SESSIONS_DIR, name);
+if (!fs.existsSync(sessionDir)) fs.mkdirSync(sessionDir, { recursive: true });
 
-  const s = {
-    name,
-    status: 'INITIALIZING',
-    qr: null,        // raw QR string from Baileys
-    qrDataUrl: null, // base64 PNG data URL for frontend <img>
-    phoneNumber: null,
-    sock: null,
-    logs: [],
-    wa: null,
-  };
-  sessions.set(name, s);
+const s = {
+name,
+status: 'INITIALIZING',
+qr: null,        // raw QR string from Baileys
+qrDataUrl: null, // base64 PNG data URL for frontend 
+phoneNumber: null,
+sock: null,
+logs: [],
+wa: null,
+};
+sessions.set(name, s);
 
-  const { state, saveCreds } = await useMultiFileAuthState(sessionDir);
+const { state, saveCreds } = await useMultiFileAuthState(sessionDir);
 
-  const sock = makeWASocket({
-    logger: pino({ level: 'silent' }),
-    auth: state,
-    printQRInTerminal: false,
-    browser: Browsers.ubuntu('Chrome'),
-    syncFullHistory: false,
-    markOnlineOnConnect: false,
-    generateHighQualityLinkPreview: false,
-    defaultQueryTimeoutMs: 60000,
-  });
-  s.sock = sock;
-
-  // Attach wa-store listeners
-  waStore.attach(name, sock, s);
-
-  sock.ev.on('creds.update', saveCreds);
-
-  sock.ev.on('connection.update', async (update) => {
-    const { connection, lastDisconnect, qr } = update;
-
-    if (qr) {
-      s.qr = qr;
-      s.status = 'QR_READY';
-      try {
-        s.qrDataUrl = await qrcode.toDataURL(qr, { width: 320, margin: 2 });
-      } catch (e) {
-        s.qrDataUrl = null;
-      }
-      addLog(name, 'QR Code generated! Waiting for scan...', 'info');
-    }
-
-    if (connection === 'open') {
-      s.status = 'CONNECTED';
-      s.qr = null;
-      s.qrDataUrl = null;
-      s.phoneNumber = sock.user?.id ? sock.user.id.split(':')[0] : null;
-      addLog(name, `Connected as +${s.phoneNumber || 'unknown'}`, 'success');
-    }
-
-    if (connection === 'close') {
-      const code = lastDisconnect?.error?.output?.statusCode;
-      const shouldReconnect = code !== DisconnectReason.loggedOut;
-      s.status = 'DISCONNECTED';
-      s.qr = null;
-      s.qrDataUrl = null;
-      addLog(name, `Disconnected (code ${code || 'unknown'})`, 'error');
-
-      if (shouldReconnect) {
-        setTimeout(() => {
-          sessions.delete(name);
-          getOrInitSession(name).catch((e) => console.error(`[${name}] Reconnect error:`, e.message));
-        }, 3000);
-      } else {
-        fs.rmSync(sessionDir, { recursive: true, force: true });
-        sessions.delete(name);
-      }
-    }
-  });
-
-  return s;
+// Fetch the latest WhatsApp Web protocol version to prevent QR & sending failures
+let waVersion;
+try {
+const { version } = await fetchLatestBaileysVersion();
+waVersion = version;
+addLog(name, Using WhatsApp Web version v${version.join('.')}, 'info');
+} catch (e) {
+addLog(name, Could not fetch latest WA version, using default, 'info');
 }
 
-// Mount wa-store routes (/api/sessions, /api/wa/:s/*, /api/incoming/:s*, /api/agent/:s/*)
+const sock = makeWASocket({
+...(waVersion ? { version: waVersion } : {}),
+logger: pino({ level: 'silent' }),
+auth: state,
+printQRInTerminal: false,
+browser: Browsers.ubuntu('Chrome'),
+syncFullHistory: false,
+markOnlineOnConnect: false,
+generateHighQualityLinkPreview: false,
+defaultQueryTimeoutMs: 60000,
+connectTimeoutMs: 60000,
+keepAliveIntervalMs: 30000,
+});
+s.sock = sock;
+
+// Attach wa-store listeners
+waStore.attach(name, sock, s);
+
+sock.ev.on('creds.update', saveCreds);
+
+sock.ev.on('connection.update', async (update) => {
+const { connection, lastDisconnect, qr } = update;
+
+if (qr) {
+  s.qr = qr;
+  s.status = 'QR_READY';
+  try {
+    s.qrDataUrl = await qrcode.toDataURL(qr, { width: 320, margin: 2 });
+  } catch (e) {
+    s.qrDataUrl = null;
+  }
+  addLog(name, 'QR Code generated! Waiting for scan...', 'info');
+}
+
+if (connection === 'open') {
+  s.status = 'CONNECTED';
+  s.qr = null;
+  s.qrDataUrl = null;
+  s.phoneNumber = sock.user?.id ? sock.user.id.split(':')[0] : null;
+  addLog(name, `Connected as +${s.phoneNumber || 'unknown'}`, 'success');
+}
+
+if (connection === 'close') {
+  const code = lastDisconnect?.error?.output?.statusCode;
+  const shouldReconnect = code !== DisconnectReason.loggedOut;
+  s.status = 'DISCONNECTED';
+  s.qr = null;
+  s.qrDataUrl = null;
+  addLog(name, `Disconnected (code ${code || 'unknown'})`, 'error');
+
+  if (shouldReconnect) {
+    setTimeout(() => {
+      sessions.delete(name);
+      getOrInitSession(name).catch((e) => console.error(`[${name}] Reconnect error:`, e.message));
+    }, 3000);
+  } else {
+    fs.rmSync(sessionDir, { recursive: true, force: true });
+    sessions.delete(name);
+  }
+}
+
+
+});
+
+return s;
+}
+
+// Helper: safely resolve a phone number to its exact WhatsApp JID
+async function resolveTargetJid(sock, number, name) {
+const cleanNum = String(number).replace(/\D/g, '');
+const formatted = cleanNum.length === 10 ? '91' + cleanNum : cleanNum;
+let jid = formatted + '@s.whatsapp.net';
+try {
+const [exists] = await sock.onWhatsApp(formatted);
+if (exists && exists.exists && exists.jid) {
+jid = exists.jid;
+} else if (exists && !exists.exists) {
+return { error: Number ${formatted} is not on WhatsApp };
+}
+} catch (chkErr) {
+addLog(name, onWhatsApp check skipped: ${chkErr.message}, 'info');
+}
+return { jid, number: formatted };
+}
+
+// Mount wa-store routes (/api/sessions, /api/wa/:s/, /api/incoming/:s, /api/agent/:s/*)
 waStore.routes(app, {
-  sessions,
-  getOrInitSession,
-  upload,
-  sessionsDir: SESSIONS_DIR,
-  addLog,
+sessions,
+getOrInitSession,
+upload,
+sessionsDir: SESSIONS_DIR,
+addLog,
 });
 
 // ---------- STATUS & QR ROUTES ----------
 app.get('/api/status/:session', async (req, res) => {
-  try {
-    const s = await getOrInitSession(req.params.session);
-    res.json({
-      success: true,
-      session: s.name,
-      status: s.status,
-      connected: s.status === 'CONNECTED',
-      number: s.phoneNumber,
-      qr: s.qrDataUrl,
-      qrImage: s.qrDataUrl,
-      qrCode: s.qrDataUrl,
-      rawQr: s.qr,
-      logs: s.logs,
-    });
-  } catch (e) {
-    res.status(500).json({ error: e.message });
-  }
+try {
+const s = await getOrInitSession(req.params.session);
+res.json({
+success: true,
+session: s.name,
+status: s.status,
+connected: s.status === 'CONNECTED',
+number: s.phoneNumber,
+qr: s.qrDataUrl,
+qrImage: s.qrDataUrl,
+qrCode: s.qrDataUrl,
+rawQr: s.qr,
+logs: s.logs,
+});
+} catch (e) {
+res.status(500).json({ error: e.message });
+}
 });
 
 app.get('/api/qr/:session', async (req, res) => {
-  try {
-    const s = await getOrInitSession(req.params.session);
-    res.json({
-      success: !!s.qrDataUrl,
-      session: s.name,
-      status: s.status,
-      qr: s.qrDataUrl,
-      qrImage: s.qrDataUrl,
-      rawQr: s.qr,
-    });
-  } catch (e) {
-    res.status(500).json({ error: e.message });
-  }
+try {
+const s = await getOrInitSession(req.params.session);
+res.json({
+success: !!s.qrDataUrl,
+session: s.name,
+status: s.status,
+qr: s.qrDataUrl,
+qrImage: s.qrDataUrl,
+rawQr: s.qr,
+});
+} catch (e) {
+res.status(500).json({ error: e.message });
+}
 });
 
 app.get('/api/qr-image/:session', async (req, res) => {
-  try {
-    const s = await getOrInitSession(req.params.session);
-    if (s.status === 'CONNECTED') {
-      return res.status(200).send('Session already CONNECTED');
-    }
-    if (!s.qr) {
-      return res.status(404).send('QR not ready yet. Refresh in 2 seconds.');
-    }
-    const png = await qrcode.toBuffer(s.qr, { type: 'png', width: 320, margin: 2 });
-    res.setHeader('Content-Type', 'image/png');
-    res.setHeader('Cache-Control', 'no-store');
-    res.send(png);
-  } catch (e) {
-    res.status(500).send(e.message);
-  }
+try {
+const s = await getOrInitSession(req.params.session);
+if (s.status === 'CONNECTED') {
+return res.status(200).send('Session already CONNECTED');
+}
+if (!s.qr) {
+return res.status(404).send('QR not ready yet. Refresh in 2 seconds.');
+}
+const png = await qrcode.toBuffer(s.qr, { type: 'png', width: 320, margin: 2 });
+res.setHeader('Content-Type', 'image/png');
+res.setHeader('Cache-Control', 'no-store');
+res.send(png);
+} catch (e) {
+res.status(500).send(e.message);
+}
 });
 
 app.get('/api/logs/:session', async (req, res) => {
-  const s = await getOrInitSession(req.params.session);
-  res.json({ success: true, logs: s.logs });
+const s = await getOrInitSession(req.params.session);
+res.json({ success: true, logs: s.logs });
 });
 
 app.post('/api/reset/:session', async (req, res) => {
-  const name = cleanName(req.params.session);
-  const s = sessions.get(name);
-  if (s?.sock) {
-    try { await s.sock.logout(); } catch {}
-  }
-  sessions.delete(name);
-  fs.rmSync(path.join(SESSIONS_DIR, name), { recursive: true, force: true });
-  res.json({ success: true, message: `Session ${name} reset` });
+const name = cleanName(req.params.session);
+const s = sessions.get(name);
+if (s?.sock) {
+try { await s.sock.logout(); } catch {}
+}
+sessions.delete(name);
+fs.rmSync(path.join(SESSIONS_DIR, name), { recursive: true, force: true });
+res.json({ success: true, message: Session ${name} reset });
 });
 
 // ---------- SIMPLE SEND API (GET & POST) ----------
 async function handleSend(req, res) {
-  const data = req.method === 'GET' ? req.query : (req.body || {});
-  const name = cleanName(data.session || 'rp');
-  const rawNumber = String(data.number || data.to || data.jid || '').replace(/\D/g, '');
-  const text = String(data.text || data.message || data.body || '').trim();
+const data = req.method === 'GET' ? req.query : (req.body || {});
+const name = cleanName(data.session || 'rp');
+const rawNumber = String(data.number || data.to || data.jid || '').replace(/\D/g, '');
+const text = String(data.text || data.message || data.body || '').trim();
 
-  if (!rawNumber || !text) {
-    return res.status(400).json({ error: 'number and text are required' });
-  }
-  const number = rawNumber.length === 10 ? '91' + rawNumber : rawNumber;
-  let jid = number + '@s.whatsapp.net';
+if (!rawNumber || !text) {
+return res.status(400).json({ error: 'number and text are required' });
+}
 
-  try {
-    const s = await getOrInitSession(name);
-    if (!s.sock || s.status !== 'CONNECTED') {
-      return res.status(400).json({
-        error: `Session "${name}" is not connected (status: ${s.status}). Scan QR first.`,
-      });
-    }
+try {
+const s = await getOrInitSession(name);
+if (!s.sock || s.status !== 'CONNECTED') {
+return res.status(400).json({
+error: Session "${name}" is not connected (status: ${s.status}). Scan QR first.,
+});
+}
 
-    // Verify exact WhatsApp JID before sending
-    try {
-      const [exists] = await s.sock.onWhatsApp(number);
-      if (exists && exists.exists && exists.jid) {
-        jid = exists.jid;
-      } else if (exists && !exists.exists) {
-        return res.status(400).json({ error: `Number ${number} is not on WhatsApp` });
-      }
-    } catch (chkErr) {
-      addLog(name, `onWhatsApp check skipped: ${chkErr.message}`, 'info');
-    }
+const resolved = await resolveTargetJid(s.sock, rawNumber, name);
+if (resolved.error) {
+  return res.status(400).json({ error: resolved.error });
+}
 
-    const sent = await s.sock.sendMessage(jid, { text });
-    addLog(name, `API sent to +${number}`, 'success');
-    res.json({ success: true, id: sent?.key?.id || null, to: jid });
-  } catch (e) {
-    const statusCode = e?.output?.statusCode || '';
-    const detail = e?.output?.payload?.message || e.message || String(e);
-    const extra = e?.data ? JSON.stringify(e.data) : '';
-    addLog(name, `API send error (${statusCode}): ${detail} ${extra}`, 'error');
-    res.status(500).json({
-      error: detail,
-      code: statusCode || undefined,
-      sessionStatus: sessions.get(name)?.status || 'UNKNOWN',
-    });
-  }
+const sent = await s.sock.sendMessage(resolved.jid, { text });
+addLog(name, `API sent to +${resolved.number}`, 'success');
+res.json({ success: true, id: sent?.key?.id || null, to: resolved.jid });
+
+
+} catch (e) {
+const statusCode = e?.output?.statusCode || '';
+const detail = e?.output?.payload?.message || e.message || String(e);
+const extra = e?.data ? JSON.stringify(e.data) : '';
+addLog(name, API send error (${statusCode}): ${detail} ${extra}, 'error');
+res.status(500).json({
+error: detail,
+code: statusCode || undefined,
+sessionStatus: sessions.get(name)?.status || 'UNKNOWN',
+});
+}
 }
 
 app.get('/api/send', handleSend);
@@ -269,76 +296,90 @@ app.post('/send', handleSend);
 
 // ---------- BULK CAMPAIGN API ----------
 async function handleCampaign(req, res) {
-  const b = req.body || {};
-  const name = cleanName(req.params.session || b.session || req.query.session || 'rp');
-  const rawNumbers = String(b.numbers || b.phones || b.to || '').trim();
-  const text = String(b.text || b.message || b.caption || '').trim();
+const b = req.body || {};
+const name = cleanName(req.params.session || b.session || req.query.session || 'rp');
+const rawNumbers = String(b.numbers || b.phones || b.to || '').trim();
+const text = String(b.text || b.message || b.caption || '').trim();
 
-  const numbers = rawNumbers
-    .split(/[\n,;]+/)
-    .map((n) => n.replace(/\D/g, ''))
-    .filter((n) => n.length >= 10)
-    .map((n) => (n.length === 10 ? '91' + n : n));
+const numbers = rawNumbers
+.split(/[\n,;]+/)
+.map((n) => n.replace(/\D/g, ''))
+.filter((n) => n.length >= 10)
+.map((n) => (n.length === 10 ? '91' + n : n));
 
-  if (!numbers.length) {
-    return res.status(400).json({ error: 'No valid phone numbers provided' });
-  }
-  if (!text && !req.file) {
-    return res.status(400).json({ error: 'Campaign text or image is required' });
-  }
+if (!numbers.length) {
+return res.status(400).json({ error: 'No valid phone numbers provided' });
+}
+if (!text && !req.file) {
+return res.status(400).json({ error: 'Campaign text or image is required' });
+}
 
-  let s;
-  try {
-    s = await getOrInitSession(name);
-    if (s.status !== 'CONNECTED') {
-      return res.status(400).json({ error: 'Session is not connected. Scan QR first.' });
+let s;
+try {
+s = await getOrInitSession(name);
+if (s.status !== 'CONNECTED') {
+return res.status(400).json({ error: 'Session is not connected. Scan QR first.' });
+}
+} catch (e) {
+return res.status(500).json({ error: e.message });
+}
+
+// Read uploaded image once (if any) before responding
+let mediaBuffer = null;
+let mediaMime = '';
+let mediaName = '';
+if (req.file) {
+try {
+mediaBuffer = fs.readFileSync(req.file.path);
+mediaMime = req.file.mimetype || '';
+mediaName = req.file.originalname || 'file';
+fs.unlink(req.file.path, () => {});
+} catch {}
+}
+
+addLog(name, Campaign started for ${numbers.length} number(s), 'info');
+res.json({ success: true, total: numbers.length, message: 'Campaign started!' });
+
+// Send in background with safe delay
+(async () => {
+for (let i = 0; i < numbers.length; i++) {
+const num = numbers[i];
+try {
+// Always grab the latest active session reference in case of reconnect
+const active = sessions.get(name);
+if (!active?.sock || active.status !== 'CONNECTED') {
+addLog(name, [${i + 1}/${numbers.length}] Skipped +${num}: Session disconnected, 'error');
+continue;
+}
+
+    const resolved = await resolveTargetJid(active.sock, num, name);
+    if (resolved.error) {
+      addLog(name, `[${i + 1}/${numbers.length}] Skipped +${num}: ${resolved.error}`, 'error');
+      continue;
     }
-  } catch (e) {
-    return res.status(500).json({ error: e.message });
-  }
 
-  // Read uploaded image once (if any) before responding
-  let mediaBuffer = null;
-  let mediaMime = '';
-  let mediaName = '';
-  if (req.file) {
-    try {
-      mediaBuffer = fs.readFileSync(req.file.path);
-      mediaMime = req.file.mimetype || '';
-      mediaName = req.file.originalname || 'file';
-      fs.unlink(req.file.path, () => {});
-    } catch {}
-  }
-
-  addLog(name, `Campaign started for ${numbers.length} number(s)`, 'info');
-  res.json({ success: true, total: numbers.length, message: 'Campaign started!' });
-
-  // Send in background with safe delay
-  (async () => {
-    for (let i = 0; i < numbers.length; i++) {
-      const num = numbers[i];
-      const jid = num + '@s.whatsapp.net';
-      try {
-        let content;
-        if (mediaBuffer) {
-          if (mediaMime.startsWith('image/')) content = { image: mediaBuffer, caption: text };
-          else if (mediaMime.startsWith('video/')) content = { video: mediaBuffer, caption: text };
-          else content = { document: mediaBuffer, fileName: mediaName, mimetype: mediaMime, caption: text };
-        } else {
-          content = { text };
-        }
-        await s.sock.sendMessage(jid, content);
-        addLog(name, `[${i + 1}/${numbers.length}] Sent to +${num}`, 'success');
-      } catch (err) {
-        const extra = err?.data ? JSON.stringify(err.data) : '';
-        addLog(name, `[${i + 1}/${numbers.length}] Failed +${num}: ${err.message} ${extra}`, 'error');
-      }
-      if (i < numbers.length - 1) {
-        await new Promise((r) => setTimeout(r, 3000));
-      }
+    let content;
+    if (mediaBuffer) {
+      if (mediaMime.startsWith('image/')) content = { image: mediaBuffer, caption: text };
+      else if (mediaMime.startsWith('video/')) content = { video: mediaBuffer, caption: text };
+      else content = { document: mediaBuffer, fileName: mediaName, mimetype: mediaMime, caption: text };
+    } else {
+      content = { text };
     }
-    addLog(name, `Campaign completed (${numbers.length} numbers)`, 'success');
-  })();
+    await active.sock.sendMessage(resolved.jid, content);
+    addLog(name, `[${i + 1}/${numbers.length}] Sent to +${resolved.number}`, 'success');
+  } catch (err) {
+    const extra = err?.data ? JSON.stringify(err.data) : '';
+    addLog(name, `[${i + 1}/${numbers.length}] Failed +${num}: ${err.message} ${extra}`, 'error');
+  }
+  if (i < numbers.length - 1) {
+    await new Promise((r) => setTimeout(r, 3000));
+  }
+}
+addLog(name, `Campaign completed (${numbers.length} numbers)`, 'success');
+
+
+})();
 }
 
 app.post('/api/campaign', upload.single('image'), handleCampaign);
@@ -350,9 +391,9 @@ app.post('/api/send-bulk/:session', upload.single('image'), handleCampaign);
 
 // Default root -> public/index.html
 app.get('/', (req, res) => {
-  res.sendFile(path.join(__dirname, 'public', 'index.html'));
+res.sendFile(path.join(__dirname, 'public', 'index.html'));
 });
 
 app.listen(PORT, () => {
-  console.log(`RP Digital Trend Gateway running on port ${PORT}`);
+console.log(RP Digital Trend Gateway running on port ${PORT});
 });
